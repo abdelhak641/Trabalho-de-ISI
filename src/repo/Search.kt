@@ -405,7 +405,10 @@ object Search {
 
     // =========================================================
     // 12) Associar professor X como vigilante do local Y
-    // Respeita: existência, RG08 (mesma instituição), duplicado, conflito de horário
+    // Respeita:
+    //  - existência do professor e do local
+    //  - RG08 (1.ª parte): mesma instituição do local de prova
+    //  - RG08 (2.ª parte): professor NÃO habilitado na disciplina da prova
     // =========================================================
     fun associarVigilante(ccProfessor: Int, idLocal: Int): String =
         DataBase.withConnection { con ->
@@ -417,15 +420,24 @@ object Search {
                     return@withConnection "ERRO: Professor $ccProfessor não existe ou não tem instituição."
                 }
 
-                val idInstLocal = getInstituicaoLocal(con, idLocal)
-                if (idInstLocal == null) {
+                val infoLocal = getInstituicaoECodigoLocal(con, idLocal)
+                if (infoLocal == null) {
                     con.rollback()
                     return@withConnection "ERRO: Local de prova $idLocal não existe."
                 }
+                val idInstLocal = infoLocal.first
+                val codDisciplina = infoLocal.second
 
+                // RG08 1.ª parte: mesma instituição
                 if (idInstProf != idInstLocal) {
                     con.rollback()
                     return@withConnection "ERRO (RG08): O professor tem de lecionar na mesma instituição do local de prova."
+                }
+
+                // RG08 2.ª parte: não pode estar habilitado na disciplina da prova
+                if (estaHabilitado(con, ccProfessor, codDisciplina)) {
+                    con.rollback()
+                    return@withConnection "ERRO (RG08): O professor está habilitado na disciplina da prova e não pode ser vigilante."
                 }
 
                 if (jaVigia(con, ccProfessor, idLocal)) {
@@ -469,16 +481,35 @@ object Search {
             }
         }
 
+    // =========================================================
+    // Helpers privados para validação da opção 12
+    // =========================================================
     private fun getInstituicaoProfessor(con: Connection, cc: Int): Int? =
         con.prepareStatement("SELECT IdInstituicao FROM PROFESSOR WHERE Cc = ?").use { ps ->
             ps.setInt(1, cc)
             ps.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else null }
         }
 
-    private fun getInstituicaoLocal(con: Connection, idLocal: Int): Int? =
-        con.prepareStatement("SELECT IdInstituicao FROM LOCAL_EXAME WHERE IdLocal = ?").use { ps ->
+    private fun getInstituicaoECodigoLocal(con: Connection, idLocal: Int): Pair<Int, Int>? =
+        con.prepareStatement("""
+            SELECT l.IdInstituicao, p.Codigo
+            FROM LOCAL_EXAME l
+            JOIN PROVA p ON p.IdProva = l.IdProva
+            WHERE l.IdLocal = ?
+        """.trimIndent()).use { ps ->
             ps.setInt(1, idLocal)
-            ps.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else null }
+            ps.executeQuery().use { rs ->
+                if (rs.next()) rs.getInt(1) to rs.getInt(2) else null
+            }
+        }
+
+    private fun estaHabilitado(con: Connection, cc: Int, codDisciplina: Int): Boolean =
+        con.prepareStatement("""
+            SELECT 1 FROM HABILITADO_EM WHERE Cc = ? AND Codigo = ?
+        """.trimIndent()).use { ps ->
+            ps.setInt(1, cc)
+            ps.setInt(2, codDisciplina)
+            ps.executeQuery().use { it.next() }
         }
 
     private fun jaVigia(con: Connection, cc: Int, idLocal: Int): Boolean =
